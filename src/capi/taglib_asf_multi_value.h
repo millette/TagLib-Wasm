@@ -35,12 +35,60 @@ namespace taglib_wasm {
  * backends. If a TagLib bump ever fixes the render, those tests go red and
  * this guard must be DELETED, not adjusted (taglib-ilrg).
  */
+/*!
+ * Whether, in the file as it will be rendered, the Header Extension Object
+ * (which holds the Metadata Library Object) comes BEFORE the Extended Content
+ * Description Object.
+ *
+ * The rotation above is not a property of TagLib alone but of each file:
+ * ASF::File::read() parses the header objects in FILE ORDER (asffile.cpp), so
+ * the Metadata Library values are read first only when the Header Extension
+ * Object precedes the ECDO. That holds for this project's fixture, and it is
+ * what the guard was written against; in a file whose ECDO comes first,
+ * parse(render(L)) == L already, and right-rotating WROTE the values rotated
+ * for every reader — TagLib itself, Mutagen (Picard) and Strawberry all read
+ * [A,B,C] back as [C,A,B] (seen on real WMA files, music-catalog's tag-writing
+ * proof of concept). save() keeps the order of the objects it read and
+ * appends a missing ECDO before a missing Header Extension Object
+ * (asffile.cpp:636-643), which settles the cases where one is absent.
+ */
+inline bool asf_header_extension_precedes_ecdo(TagLib::File* file) {
+    static const TagLib::ByteVector ecdoGuid(
+        "\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50", 16);
+    static const TagLib::ByteVector extensionGuid(
+        "\xB5\x03\xBF\x5F\x2E\xA9\xCF\x11\x8E\xE3\x00\xC0\x0C\x20\x53\x65", 16);
+    long long ecdoAt = -1;
+    long long extensionAt = -1;
+    file->seek(0);
+    const TagLib::ByteVector header = file->readBlock(30);
+    if (header.size() == 30) {
+        const unsigned int count = header.toUInt(24, false);
+        long long offset = 30;
+        for (unsigned int i = 0; i < count && i < 4096; i++) {
+            file->seek(offset);
+            const TagLib::ByteVector object = file->readBlock(24);
+            if (object.size() < 24) break;
+            const long long size = object.toLongLong(16, false);
+            if (size < 24) break;
+            const TagLib::ByteVector guid = object.mid(0, 16);
+            if (guid == ecdoGuid && ecdoAt < 0) ecdoAt = offset;
+            if (guid == extensionGuid && extensionAt < 0) extensionAt = offset;
+            offset += size;
+        }
+    }
+    if (extensionAt < 0) return false;  // appended after the ECDO
+    if (ecdoAt < 0) return true;        // the ECDO is appended after it
+    return extensionAt < ecdoAt;
+}
+
 class ASFMultiValueRotationGuard {
 public:
     explicit ASFMultiValueRotationGuard(TagLib::File* file) : m_file(file)
     {
         auto* asf = dynamic_cast<TagLib::ASF::File*>(file);
         if (!asf) return;
+        // Only where the parse really reads the Metadata Library first.
+        if (!asf_header_extension_precedes_ecdo(file)) return;
         auto* tag = static_cast<TagLib::ASF::Tag*>(asf->tag());
         if (!tag) return;
         auto& map = tag->attributeListMap();

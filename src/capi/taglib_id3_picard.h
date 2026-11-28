@@ -3,10 +3,9 @@
 
 /*!
  * ID3v2 interoperability with MusicBrainz Picard and with TagLib-based players
- * that read frames directly (Strawberry, Clementine): two things the
- * PropertyMap write path got wrong for them.
+ * that read frames directly (Strawberry, Clementine).
  *
- * 1. TXXX DESCRIPTION CASE. TagLib maps a PropertyMap key to a TXXX
+ * TXXX DESCRIPTION CASE. TagLib maps a PropertyMap key to a TXXX
  *    description through txxxFrameTranslation
  *    (textidentificationframe.cpp:146-159), whose descriptions are UPPERCASE
  *    ("MUSICBRAINZ ARTIST ID"), and keyToTXXX() returns that spelling for a
@@ -21,11 +20,14 @@
  *    are respelled as Picard spells them. A frame that already existed keeps
  *    its spelling, whatever it is: an untouched frame is never rewritten.
  *
- * 2. ID3v2 VERSION. Every save rendered ID3v2.4, so opening and saving an
- *    ID3v2.3 file silently converted its tag. The version on disk is kept:
- *    v2.3 stays v2.3 (TagLib joins several values of a text frame with "/"
- *    there, as Picard does); a v2.2 tag, which TagLib cannot write, and a new
- *    tag are v2.4. Same rule as Strawberry's ID3v2VersionToSave.
+ * NOT DONE HERE, deliberately: keeping an ID3v2.3 tag as v2.3. It was tried
+ * (save with the version found on disk, as Strawberry does) and reverted:
+ * TagLib's v2.3 rendering re-encodes every frame and downgrades some
+ * (id3v2tag.cpp downgradeFrames), which this project's own tests show to be
+ * lossy — a TDRC of "unknown" came back "unkn", a described COMM was
+ * re-encoded, an empty TXXX and a numeric TCON were lost
+ * (tests/property-raw-values.test.ts). Saving as v2.4 loses nothing, so an
+ * ID3v2.3 tag is still converted to v2.4 on save.
  */
 
 #include <array>
@@ -34,7 +36,6 @@
 #include <utility>
 
 #include <aifffile.h>
-#include <id3v2header.h>
 #include <id3v2tag.h>
 #include <mpegfile.h>
 #include <textidentificationframe.h>
@@ -101,14 +102,6 @@ inline void respell_created_txxx_frames(TagLib::File* file,
             }
         }
     }
-}
-
-/*! The ID3v2 version to save a tag as: its own when that is v2.3, else v2.4. */
-inline TagLib::ID3v2::Version id3v2_version_to_save(const TagLib::ID3v2::Tag* onDisk) {
-    if (onDisk && onDisk->header() && onDisk->header()->majorVersion() == 3) {
-        return TagLib::ID3v2::v3;
-    }
-    return TagLib::ID3v2::v4;
 }
 
 } // namespace taglib_wasm

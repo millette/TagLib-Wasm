@@ -241,6 +241,25 @@ tl_error_code apply_pictures_from_msgpack(
             }
             mpack_done_array(&reader);
 
+            // The pictures the file already has, in the same order: leave
+            // them alone. Setting them again is not neutral — an APE tag gets
+            // its "Cover Art (Front)" item replaced under an upper-case key,
+            // and every format re-renders its picture blocks on a save that
+            // changed nothing.
+            {
+                const auto current = file->complexProperties("PICTURE");
+                bool unchanged = current.size() == picList.size();
+                auto a = current.begin();
+                auto b = picList.begin();
+                for (; unchanged && a != current.end(); ++a, ++b) {
+                    unchanged =
+                        a->value("data").toByteVector() == b->value("data").toByteVector() &&
+                        a->value("mimeType").toString() == b->value("mimeType").toString() &&
+                        a->value("pictureType").toString() == b->value("pictureType").toString() &&
+                        a->value("description").toString() == b->value("description").toString();
+                }
+                if (unchanged) continue;
+            }
             file->setComplexProperties("PICTURE", picList);
         } else {
             mpack_discard(&reader);
