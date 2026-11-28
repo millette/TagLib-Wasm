@@ -20,6 +20,7 @@
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_id3_picard.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
@@ -289,7 +290,12 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
 
     // TagLib ignores untranslated keys for ASF (asftag.cpp:394); write them
     // as real attributes so nothing is silently dropped (taglib-984r).
+    // TXXX frames this write creates get TagLib's upper-case description;
+    // respell them as Picard does, leaving the existing frames alone
+    // (taglib_id3_picard.h).
+    const auto txxxBefore = taglib_wasm::capture_txxx_descriptions(file);
     const TagLib::PropertyMap ignored = file->setProperties(effective);
+    taglib_wasm::respell_created_txxx_frames(file, txxxBefore);
     taglib_wasm::restore_mp4_freeform_items(file, freeformGuard, effective);
     taglib_wasm::apply_asf_properties(file, effective, ignored);
 
@@ -670,18 +676,30 @@ static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written) {
     // (ECDO/MLO split); right-rotate before render, restore after save
     // (taglib-ilrg). Inert for every other format.
     taglib_wasm::ASFMultiValueRotationGuard asfGuard(file);
+    // The ID3v2 version on disk is kept: an ID3v2.3 tag is saved as v2.3, not
+    // silently converted to v2.4 (taglib_id3_picard.h).
+    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+        return wav->save(TagLib::RIFF::WAV::File::AllTags, TagLib::File::StripOthers,
+                         taglib_wasm::id3v2_version_to_save(
+                             wav->hasID3v2Tag() ? wav->ID3v2Tag() : nullptr));
+    }
+    if (auto* aiff = dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
+        return aiff->save(taglib_wasm::id3v2_version_to_save(
+            aiff->hasID3v2Tag() ? aiff->tag() : nullptr));
+    }
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return file->save();
 
+    const TagLib::ID3v2::Version version = taglib_wasm::id3v2_version_to_save(
+        mpeg->hasID3v2Tag() ? mpeg->ID3v2Tag() : nullptr);
     bool skip_taglib_duplicate = raw_frames_written;
     if (!skip_taglib_duplicate && taglib_wasm::id3_duplicate_would_destroy(mpeg)) {
         taglib_wasm::duplicate_id3_tags_losslessly(mpeg);
         skip_taglib_duplicate = true;
     }
-    if (!skip_taglib_duplicate) return file->save();
-
-    return mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripOthers,
-                      TagLib::ID3v2::v4, TagLib::File::DoNotDuplicate);
+    return mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripOthers, version,
+                      skip_taglib_duplicate ? TagLib::File::DoNotDuplicate
+                                            : TagLib::File::Duplicate);
 }
 
 static tl_error_code write_to_path(const char* path,
