@@ -20,6 +20,8 @@
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_id3_picard.h"
+#include "taglib_alias_spelling.h"
 #include "taglib_asf_multi_value.h"
 #include "taglib_asf_properties.h"
 #include "taglib_mp4_advisory.h"
@@ -280,8 +282,11 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // PropertyMap write, and hand setProperties the effective map (a set
     // suppresses the freeform write; an empty list clears rtng and lets the
     // generic path clear any freeform atom) (taglib-an30).
-    const TagLib::PropertyMap effective =
-        taglib_wasm::normalize_advisory_write(file, propMap);
+    // Alias spellings on disk (TOTALTRACKS, "ALBUM ARTIST"...) never reach
+    // the snapshot, so the complete-map write deleted them on every save;
+    // they follow their canonical field instead (taglib_alias_spelling.h).
+    const TagLib::PropertyMap effective = taglib_wasm::preserve_alias_spellings(
+        file, taglib_wasm::normalize_advisory_write(file, propMap));
     // Capture AFTER normalize: an advisory clear removes its freeform atom
     // directly, and that removal must not be undone by the restore.
     const auto freeformGuard =
@@ -289,7 +294,12 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
 
     // TagLib ignores untranslated keys for ASF (asftag.cpp:394); write them
     // as real attributes so nothing is silently dropped (taglib-984r).
+    // TXXX frames this write creates get TagLib's upper-case description;
+    // respell them as Picard does, leaving the existing frames alone
+    // (taglib_id3_picard.h).
+    const auto txxxBefore = taglib_wasm::capture_txxx_descriptions(file);
     const TagLib::PropertyMap ignored = file->setProperties(effective);
+    taglib_wasm::respell_created_txxx_frames(file, txxxBefore);
     taglib_wasm::restore_mp4_freeform_items(file, freeformGuard, effective);
     taglib_wasm::apply_asf_properties(file, effective, ignored);
 
@@ -342,19 +352,26 @@ static void apply_propmap(TagLib::File* file, const TagLib::PropertyMap& propMap
     // iterated once, has no second spelling to drift.
     struct Mirror {
         const char* key;
+        TagLib::String (TagLib::Tag::*getter)() const;
         void (TagLib::Tag::*setter)(const TagLib::String&);
     };
     static constexpr Mirror MIRRORS[] = {
-        {"TITLE", &TagLib::Tag::setTitle},
-        {"ARTIST", &TagLib::Tag::setArtist},
-        {"ALBUM", &TagLib::Tag::setAlbum},
-        {"COMMENT", &TagLib::Tag::setComment},
-        {"GENRE", &TagLib::Tag::setGenre},
+        {"TITLE", &TagLib::Tag::title, &TagLib::Tag::setTitle},
+        {"ARTIST", &TagLib::Tag::artist, &TagLib::Tag::setArtist},
+        {"ALBUM", &TagLib::Tag::album, &TagLib::Tag::setAlbum},
+        {"COMMENT", &TagLib::Tag::comment, &TagLib::Tag::setComment},
+        {"GENRE", &TagLib::Tag::genre, &TagLib::Tag::setGenre},
     };
     for (const auto& m : MIRRORS) {
         auto it = propMap.find(m.key);
-        if (it != propMap.end() && it->second.size() == 1 &&
-            !echoesPriorEmpty(m.key, it->second.front())) {
+        if (it == propMap.end() || it->second.size() != 1) continue;
+        // The tag already says so (setProperties wrote it, or nothing
+        // changed): the setter would only rewrite the field, and for an APE
+        // tag that is not neutral — setTitle() replaces the item under the
+        // key "TITLE", so every save respelled a file's "Title", "Album",
+        // "Comment" and "Genre" items in upper case.
+        if ((tag->*m.getter)() == it->second.front()) continue;
+        if (!echoesPriorEmpty(m.key, it->second.front())) {
             (tag->*m.setter)(it->second.front());
         }
     }
@@ -667,8 +684,9 @@ read_mp4_freeform_entries(const uint8_t* data, size_t len, bool* apply) {
  */
 static bool save_preserving_id3(TagLib::File* file, bool raw_frames_written) {
     // ASF multi-value attributes are rotated by TagLib's render+parse
-    // (ECDO/MLO split); right-rotate before render, restore after save
-    // (taglib-ilrg). Inert for every other format.
+    // (ECDO/MLO split) in files whose Header Extension Object precedes the
+    // ECDO; right-rotate before render there, restore after save
+    // (taglib-ilrg). Inert for every other file and format.
     taglib_wasm::ASFMultiValueRotationGuard asfGuard(file);
     auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file);
     if (!mpeg) return file->save();

@@ -405,3 +405,62 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
     expect(reread.year).toStrictEqual(1986);
   });
 });
+
+describe("an alias next to its canonical field survives an unrelated save", () => {
+  // Picard writes both TRACKTOTAL and TOTALTRACKS (and DISCTOTAL/TOTALDISCS)
+  // to Vorbis comments. The read side folds the alias away, and the write side
+  // hands TagLib the complete map, so EVERY save deleted TOTALTRACKS — even
+  // one that only changed the title (src/capi/taglib_alias_spelling.h).
+  // WASI only: the Emscripten binary was not rebuilt with the fix.
+  async function withBothSpellings(
+    work: (path: string) => Promise<void>,
+  ): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-alias-pair-"));
+    try {
+      const path = join(dir, "picard.flac");
+      await writeFile(
+        path,
+        patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [
+            ["TRACKTOTAL", "12"],
+            ["TOTALTRACKS", "12"],
+          ],
+          [],
+        ),
+      );
+      await TagLib.initialize({ forceWasmType: "wasi" });
+      await work(path);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  const textOf = async (path: string) =>
+    new TextDecoder().decode(new Uint8Array(await readFile(path)));
+
+  it("[wasi] a title write keeps TOTALTRACKS beside TRACKTOTAL", async () => {
+    await withBothSpellings(async (path) => {
+      const result = await writeTagsBatch(
+        [{ path, tags: { title: ["Another title"] } }],
+        { concurrency: 1 },
+      );
+      expect(result.items[0].status).toStrictEqual("ok");
+      const text = await textOf(path);
+      expect(text.includes("TOTALTRACKS=12")).toStrictEqual(true);
+      expect(text.includes("TRACKTOTAL=12")).toStrictEqual(true);
+    });
+  });
+
+  it("[wasi] a write of the total itself still leaves one canonical field", async () => {
+    await withBothSpellings(async (path) => {
+      const result = await writeTagsBatch(
+        [{ path, tags: { totalTracks: 13 } }],
+        { concurrency: 1 },
+      );
+      expect(result.items[0].status).toStrictEqual("ok");
+      const text = await textOf(path);
+      expect(text.includes("TOTALTRACKS=")).toStrictEqual(false);
+      expect(text.includes("TRACKTOTAL=13")).toStrictEqual(true);
+    });
+  });
+});

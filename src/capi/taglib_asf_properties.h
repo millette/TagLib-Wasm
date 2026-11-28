@@ -92,6 +92,30 @@ inline void apply_asf_properties(
 
     // Writes: ignored (untranslated) incoming keys become real attributes.
     for (const auto& [key, values] : ignored) {
+        // Unchanged: leave the attribute exactly as it is. Rewriting it made
+        // every save turn each untranslated attribute into a Unicode string
+        // under an upper-case name, whatever its type — a binary WM/MCDI
+        // became an empty string, a BOOL IsVBR a string, and
+        // WM/MediaPrimaryClassID was renamed WM/MEDIAPRIMARYCLASSID. The
+        // snapshot holds toString() of each value, so equal strings mean the
+        // caller did not touch it.
+        {
+            const TagLib::ASF::AttributeList* same = nullptr;
+            unsigned int variants = 0;
+            for (const auto& [existing, attrs] : tag->attributeListMap()) {
+                if (existing.upper() != key.upper()) continue;
+                variants++;
+                same = &attrs;
+            }
+            if (variants == 1 && same && same->size() == values.size()) {
+                bool equal = true;
+                unsigned int i = 0;
+                for (const auto& attr : *same) {
+                    if (attr.toString() != values[i++]) { equal = false; break; }
+                }
+                if (equal) continue;
+            }
+        }
         // The PropertyMap normalizes incoming names to upper case, so a
         // differently-cased original (Vorbis-case names written by other
         // tools) would survive next to the canonical rewrite as a stale
